@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Python Code Assistant</title>
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+
+  <!-- ─── Header ──────────────────────────────────────────────────────────── -->
+  <header class="header">
+    <div class="logo">
+      <span class="logo-badge">Py/</span>
+      <span class="logo-text">Assistant</span>
+      <span class="logo-sub">powered by Ollama</span>
+    </div>
+
+    <div class="header-center">
+      <div class="model-select-wrap">
+        <span class="model-icon">🤖</span>
+        <select id="model-select" title="Select AI model">
+          <option value="qwen2.5-coder:1.5b">Qwen 2.5 Coder 1.5B ⚡</option>
+        </select>
+      </div>
+
+      <div class="status-pills">
+        <div class="status-pill offline" id="ollama-status" title="Ollama status">○ Ollama</div>
+        <div class="status-pill offline" id="backend-status" title="Backend status">○ Backend</div>
+      </div>
+    </div>
+
+    <div class="header-actions">
+      <button class="header-btn" id="btn-history" title="Session history">
+        📋 History
+      </button>
+      <button class="header-btn" id="btn-settings" title="Settings">
+        ⚙ Settings
+      </button>
+    </div>
+  </header>
+
+  <!-- ─── Progress Bar ───────────────────────────────────────────────────── -->
+  <div id="progress-bar"></div>
+
+  <!-- ─── Settings Panel ─────────────────────────────────────────────────── -->
+  <div class="settings-panel" id="settings-panel">
+    <div class="panel-header">
+      <div class="panel-title">Settings</div>
+      <button class="panel-close" id="settings-close">×</button>
+    </div>
+    <div class="settings-body">
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">Temperature</div>
+          <div class="setting-sublabel">0.0 = deterministic · 1.0 = creative</div>
+        </div>
+        <input type="number" id="setting-temperature" class="setting-input"
+               min="0" max="1" step="0.05" value="0.3">
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">Quality Retries</div>
+          <div class="setting-sublabel">Max retry attempts (0–3)</div>
+        </div>
+        <input type="number" id="setting-retries" class="setting-input"
+               min="0" max="3" step="1" value="2">
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">Editor Font Size</div>
+          <div class="setting-sublabel">px</div>
+        </div>
+        <input type="number" id="setting-font-size" class="setting-input"
+               min="10" max="22" step="1" value="14">
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-label">Auto-lint on edit</div>
+        <label class="setting-toggle">
+          <input type="checkbox" id="setting-auto-lint" checked>
+          <span class="toggle-track"></span>
+        </label>
+      </div>
+
+      <div>
+        <div class="setting-label" style="margin-bottom:6px">Custom Model</div>
+        <div class="custom-model-row">
+          <input type="text" id="custom-model-input" class="setting-text-input"
+                 placeholder="e.g. codellama:13b">
+          <button class="btn-add" id="btn-add-model">+ Add</button>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ─── Main Workspace ─────────────────────────────────────────────────── -->
+  <div class="workspace">
+
+    <!-- ── Sidebar ─────────────────────────────────────────────────────── -->
+    <aside class="sidebar">
+
+      <div class="sidebar-section">
+        <div class="sidebar-label">Mode</div>
+
+        <button class="mode-btn active" data-mode="complete">
+          <div class="mode-icon">⊕</div>
+          <span class="mode-label">Complete</span>
+        </button>
+
+        <button class="mode-btn" data-mode="generate">
+          <div class="mode-icon">✦</div>
+          <span class="mode-label">Generate</span>
+        </button>
+
+        <button class="mode-btn" data-mode="explain">
+          <div class="mode-icon">?</div>
+          <span class="mode-label">Explain</span>
+        </button>
+
+        <button class="mode-btn" data-mode="fix">
+          <div class="mode-icon">⚑</div>
+          <span class="mode-label">Fix</span>
+        </button>
+
+        <button class="mode-btn" data-mode="optimize">
+          <div class="mode-icon">⚡</div>
+          <span class="mode-label">Optimize</span>
+        </button>
+      </div>
+
+      <div class="sidebar-divider"></div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-label">Actions</div>
+
+        <button class="action-btn" id="btn-run" title="Run Python code">
+          <span class="action-icon">▶</span>
+          <span class="action-label">Run Code</span>
+        </button>
+
+        <button class="action-btn" id="btn-lint" title="Lint code with flake8">
+          <span class="action-icon">🔍</span>
+          <span class="action-label">Lint</span>
+        </button>
+
+        <button class="action-btn" id="btn-export" title="Export as .py file">
+          <span class="action-icon">↓</span>
+          <span class="action-label">Export .py</span>
+        </button>
+
+        <button class="action-btn" id="btn-stdin" title="Toggle stdin input">
+          <span class="action-icon">⌨</span>
+          <span class="action-label">Stdin</span>
+        </button>
+
+        <button class="action-btn" id="btn-clear-history" title="Clear all history">
+          <span class="action-icon">🗑</span>
+          <span class="action-label">Clear History</span>
+        </button>
+
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="session-info">
+          Sessions: <span id="session-stats">0</span>
+        </div>
+      </div>
+
+    </aside>
+
+    <!-- ── Main Content ─────────────────────────────────────────────────── -->
+    <main class="main-content">
+
+      <!-- Editor Toolbar -->
+      <div class="editor-toolbar">
+        <div class="toolbar-left">
+          <span class="mode-badge" id="current-mode">COMPLETE</span>
+          <span class="toolbar-label">Python 3 · Ollama ·
+            <span id="current-model-label">qwen2.5-coder:1.5b</span>
+          </span>
+        </div>
+        <div class="toolbar-right">
+          <button class="btn-sm" id="btn-copy-output" title="Copy output">Copy Output</button>
+          <button class="btn-stop" id="btn-stop" title="Stop generation">⏹ Stop</button>
+          <button class="btn-primary" id="btn-generate">▶ Complete</button>
+        </div>
+      </div>
+
+      <!-- Editor + Output Split -->
+      <div class="editor-output-split">
+
+        <!-- Editor Panel -->
+        <div class="editor-panel">
+          <div class="editor-header">
+            <span class="editor-title">INPUT · editor.py</span>
+            <span class="lint-bar" id="lint-bar"></span>
+          </div>
+
+          <div class="editor-body">
+            <!-- Line numbers -->
+            <div class="line-numbers-col">
+              <div id="lint-gutter"></div>
+              <div id="line-numbers"></div>
+            </div>
+
+            <!-- Code textarea -->
+            <textarea
+              id="code-input"
+              spellcheck="false"
+              autocorrect="off"
+              autocapitalize="off"
+              autocomplete="off"
+              placeholder="Paste partial Python code to complete…"
+            ></textarea>
+          </div>
+
+          <!-- Stdin row (hidden by default) -->
+          <div class="stdin-row" id="stdin-row">
+            <span class="stdin-label">STDIN →</span>
+            <input type="text" id="stdin-input" placeholder="Standard input (for input() calls)…">
+          </div>
+        </div>
+
+        <!-- Output Panel -->
+        <div class="output-panel">
+          <div class="output-header">
+            <span class="output-title">OUTPUT · response</span>
+            <span id="status-msg"></span>
+            <div class="output-actions">
+              <span class="quality-badge" id="quality-badge"></span>
+            </div>
+          </div>
+          <div id="output-content"></div>
+        </div>
+
+      </div><!-- /editor-output-split -->
+
+    </main><!-- /main-content -->
+
+  </div><!-- /workspace -->
+
+  <!-- ─── History Panel (slides from right) ──────────────────────────────── -->
+  <div class="history-panel" id="history-panel">
+    <div class="panel-header">
+      <div class="panel-title">Session History</div>
+      <button class="panel-close" id="history-close">×</button>
+    </div>
+    <div id="history-list"></div>
+  </div>
+
+  <!-- ─── Scripts ──────────────────────────────────────────────────────────── -->
+  <script src="/js/config.js"></script>
+  <script src="/js/output.js"></script>
+  <script src="/js/editor.js"></script>
+  <script src="/js/linter.js"></script>
+  <script src="/js/compiler.js"></script>
+  <script src="/js/history.js"></script>
+  <script src="/js/api.js"></script>
+  <script src="/js/app.js"></script>
+
+</body>
+</html>
