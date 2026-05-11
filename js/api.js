@@ -1,6 +1,11 @@
 /**
  * api.js — Ollama proxy calls, streaming, loop detector, quality-retry loop
  * Python Code Assistant
+ *
+ * Fixes:
+ *  - Retry banner no longer clears output (passes accumulated bestOutput)
+ *  - Quality check runs on ALL attempts including the last one
+ *  - Streaming render throttled via requestAnimationFrame in app.js
  */
 
 const API = (() => {
@@ -94,30 +99,29 @@ JSON quality verdict (one line, no markdown):`,
   // ─── Loop detector ────────────────────────────────────────────────────────────
 
   function detectLoop(text) {
-    const tail = text.slice(-500);
+    if (text.length < 90) return false;
+    const tail = text.slice(-600);
     for (let len = 15; len <= 130; len++) {
       if (tail.length < len * 3) continue;
-      const last = tail.slice(-len);
-      const prev1 = tail.slice(-len * 2, -len);
-      const prev2 = tail.slice(-len * 3, -len * 2);
-      if (last === prev1 && prev1 === prev2) {
-        return true;
-      }
+      const a = tail.slice(-len);
+      const b = tail.slice(-len * 2, -len);
+      const c = tail.slice(-len * 3, -len * 2);
+      if (a === b && b === c) return true;
     }
     return false;
   }
 
   function trimLoop(text) {
-    // Remove trailing repeated segment
+    const tail = text.slice(-600);
     for (let len = 15; len <= 130; len++) {
-      const tail = text.slice(-500);
       if (tail.length < len * 3) continue;
-      const last = tail.slice(-len);
-      const prev1 = tail.slice(-len * 2, -len);
-      const prev2 = tail.slice(-len * 3, -len * 2);
-      if (last === prev1 && prev1 === prev2) {
-        const idx = text.lastIndexOf(last, text.length - len - 1);
-        return idx > 0 ? text.slice(0, idx) : text;
+      const a = tail.slice(-len);
+      const b = tail.slice(-len * 2, -len);
+      const c = tail.slice(-len * 3, -len * 2);
+      if (a === b && b === c) {
+        // Find the last occurrence of this repeated segment (before the last copy)
+        const idx = text.lastIndexOf(a, text.length - len - 1);
+        return idx > 0 ? text.slice(0, idx).trimEnd() : text;
       }
     }
     return text;
@@ -131,10 +135,10 @@ JSON quality verdict (one line, no markdown):`,
       messages,
       stream: true,
       options: {
-        temperature: Config.get("temperature"),
+        temperature:    Config.get("temperature"),
         repeat_penalty: Config.get("repeatPenalty"),
-        num_predict: Config.get("numPredict"),
-        repeat_last_n: Config.get("repeatLastN"),
+        num_predict:    Config.get("numPredict"),
+        repeat_last_n:  Config.get("repeatLastN"),
       },
     };
 
@@ -147,24 +151,29 @@ JSON quality verdict (one line, no markdown):`,
       });
 
       if (!resp.ok) {
-        throw new Error(`Ollama HTTP ${resp.status}`);
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.error || `Ollama HTTP ${resp.status}`);
       }
 
-      const reader = resp.body.getReader();
+      const reader  = resp.body.getReader();
       const decoder = new TextDecoder();
-      let accumulated = "";
+      let accumulated  = "";
       let loopDetected = false;
+      let buf          = "";   // partial line buffer
 
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
 
-        const chunk = decoder.decode(value, { stream: true });
-        const lines = chunk.split("\n").filter(Boolean);
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop();   // keep incomplete last line
 
         for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
           try {
-            const parsed = JSON.parse(line);
+            const parsed = JSON.parse(trimmed);
             if (parsed.error) throw new Error(parsed.error);
 
             const token = parsed.message?.content || "";
@@ -174,7 +183,7 @@ JSON quality verdict (one line, no markdown):`,
 
               if (!loopDetected && detectLoop(accumulated)) {
                 loopDetected = true;
-                accumulated = trimLoop(accumulated);
+                accumulated  = trimLoop(accumulated);
                 reader.cancel();
                 onDone(accumulated, true);
                 return;
@@ -186,7 +195,7 @@ JSON quality verdict (one line, no markdown):`,
               return;
             }
           } catch (parseErr) {
-            // Non-JSON line, skip
+            // Non-JSON line from server, skip
           }
         }
       }
@@ -206,10 +215,10 @@ JSON quality verdict (one line, no markdown):`,
   async function checkQuality(mode, input, output) {
     const q = buildQualityPrompt(mode, input, output);
     const body = {
-      model: Config.getModel(),
+      model:  Config.getModel(),
       prompt: `${q.system}\n\n${q.user}`,
       stream: false,
-      options: { temperature: 0.05, num_predict: 256 },
+      options: { temperature: 0.05, num_predict: 300 },
     };
 
     try {
@@ -221,14 +230,12 @@ JSON quality verdict (one line, no markdown):`,
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
       let text = (data.response || "").trim();
-
-      // Strip markdown fences if present
-      text = text.replace(/```json?/g, "").replace(/```/g, "").trim();
-
+      // Strip any accidental markdown fences
+      text = text.replace(/^```[a-z]*\n?/i, "").replace(/```$/g, "").trim();
       return JSON.parse(text);
     } catch (e) {
-      // If quality check itself fails, assume pass to avoid blocking
-      console.warn("Quality check error:", e);
+      console.warn("Quality check parse error:", e);
+      // Assume pass on error to avoid blocking
       return { pass: true, reason: "", suggestion: "" };
     }
   }
@@ -236,104 +243,87 @@ JSON quality verdict (one line, no markdown):`,
   // ─── Main generate with quality-retry ────────────────────────────────────────
 
   /**
-   * @param {object} opts
-   * @param {string} opts.mode - one of: complete, generate, explain, fix, optimize
-   * @param {string} opts.input - user code or description
-   * @param {function} opts.onToken - (token, accumulated) => void
+   * @param {object}   opts
+   * @param {string}   opts.mode           - complete | generate | explain | fix | optimize
+   * @param {string}   opts.input          - user code or description
+   * @param {function} opts.onToken        - (token, uiAccumulated) => void
    * @param {function} opts.onQualityCheck - (attempt, total) => void
-   * @param {function} opts.onDone - (finalText, quality) => void
-   * @param {function} opts.onError - (msg) => void
+   * @param {function} opts.onDone         - (finalText, { pass, attempts }) => void
+   * @param {function} opts.onError        - (msg) => void
    * @param {AbortSignal} [opts.signal]
    */
   async function generate({ mode, input, onToken, onQualityCheck, onDone, onError, signal }) {
     const prompt = MODE_PROMPTS[mode];
-    if (!prompt) {
-      onError(`Unknown mode: ${mode}`);
-      return;
-    }
+    if (!prompt) { onError(`Unknown mode: ${mode}`); return; }
 
-    const model = Config.getModel();
+    const model      = Config.getModel();
     const maxRetries = Config.get("maxRetries");
-    let bestOutput = "";
-    let attempt = 0;
+
+    let bestOutput   = "";
+    let attempt      = 0;
     let extraContext = "";
+    let uiPrefix     = "";   // text shown above current stream (previous attempts)
 
     while (attempt <= maxRetries) {
+      // Build user message (inject retry context if needed)
       let userContent = prompt.user(input);
       if (extraContext) {
-        userContent += `\n\n[Previous attempt failed. Issue: ${extraContext}. Please fix this specifically.]`;
+        userContent += `\n\n[Previous attempt failed. Issue: ${extraContext}. Fix this specifically.]`;
       }
 
       const messages = [
         { role: "system", content: prompt.system },
-        { role: "user", content: userContent },
+        { role: "user",   content: userContent   },
       ];
 
       let currentOutput = "";
-      let streamDone = false;
-      let streamError = null;
+      let streamError   = null;
 
       await new Promise((resolve) => {
         streamChat({
           model,
           messages,
+          // FIX: pass uiPrefix + accumulated so UI always shows cumulative progress
           onToken: (token, accumulated) => {
             currentOutput = accumulated;
-            if (attempt === 0 || bestOutput === "") {
-              onToken(token, accumulated);
-            }
+            onToken(token, uiPrefix + accumulated);
           },
-          onDone: (final, looped) => {
-            currentOutput = final;
-            streamDone = true;
-            resolve();
-          },
-          onError: (err) => {
-            streamError = err;
-            resolve();
-          },
+          onDone:  (final) => { currentOutput = final; resolve(); },
+          onError: (err)   => { streamError = err;     resolve(); },
           signal,
         });
       });
 
-      if (streamError) {
-        onError(streamError);
+      if (streamError) { onError(streamError); return; }
+      if (currentOutput.trim()) bestOutput = currentOutput;
+
+      // ── Quality check (runs on EVERY attempt, including the last) ──────────
+      onQualityCheck(attempt + 1, maxRetries + 1);
+      const quality = await checkQuality(mode, input, currentOutput);
+
+      if (quality.pass) {
+        // Passed — show clean final output (no retry banners)
+        onDone(currentOutput, { pass: true, attempts: attempt + 1 });
         return;
       }
 
-      if (currentOutput.trim()) {
-        bestOutput = currentOutput;
+      if (attempt >= maxRetries) {
+        // All retries exhausted — show best we have
+        onDone(bestOutput, { pass: false, attempts: attempt + 1 });
+        return;
       }
 
-      // Quality check (not on last retry)
-      if (attempt < maxRetries) {
-        onQualityCheck(attempt + 1, maxRetries + 1);
-        const quality = await checkQuality(mode, input, currentOutput);
+      // ── Failed and retries remain — show banner and try again ───────────────
+      extraContext = quality.suggestion || quality.reason || "output was incomplete or had placeholders";
+      attempt++;
 
-        if (quality.pass) {
-          onDone(currentOutput, { pass: true, attempts: attempt + 1 });
-          return;
-        }
-
-        // Failed — retry with suggestion
-        extraContext = quality.suggestion || quality.reason || "output was incomplete";
-        attempt++;
-
-        // Clear UI for retry
-        onToken("\n\n---\n*Retrying with fix...*\n\n", "");
-      } else {
-        // Last attempt — show whatever we have
-        attempt++;
-      }
+      // FIX: append banner to bestOutput so it's visible while next stream runs
+      uiPrefix = bestOutput + `\n\n---\n*🔄 Quality check failed — retrying (${attempt + 1}/${maxRetries + 1})...*\n\n`;
+      onToken("", uiPrefix);   // push banner to UI immediately
     }
 
     onDone(bestOutput, { pass: false, attempts: maxRetries + 1 });
   }
 
-  return {
-    generate,
-    streamChat,
-    checkQuality,
-    MODE_PROMPTS,
-  };
+  return { generate, streamChat, checkQuality, MODE_PROMPTS };
 })();
